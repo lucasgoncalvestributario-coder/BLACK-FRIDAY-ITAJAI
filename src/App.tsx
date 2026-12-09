@@ -39,18 +39,14 @@ export default function App() {
 
   return (
     <div className="min-h-dvh w-full industrial-surface text-[#111214] flex flex-col">
-      {/* Barra Superior Horizontal: Logo à esquerda, frase no centro e 5 estrelas douradas menores à direita */}
+      {/* Barra Superior Horizontal: Logo à esquerda e 5 estrelas douradas menores à direita */}
       <header className="w-full bg-[#111214] text-white sticky top-0 z-40 shadow-md">
-        <div className="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
+        <div className="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 flex items-center justify-between gap-4">
           <BrandMark compact className="h-9 sm:h-12" />
-
-          <p className="font-cursive text-[19px] sm:text-2xl md:text-[26px] font-bold tracking-normal text-[#FDE047] text-center leading-none whitespace-nowrap">
-            A escola cinco estrelas!
-          </p>
 
           {/* Cinco estrelas douradas um pouco menores no canto direito */}
           <div
-            className="flex items-center gap-0.5 sm:gap-1 shrink-0 justify-self-end star-gold-glow"
+            className="flex items-center gap-0.5 sm:gap-1 shrink-0 star-gold-glow"
             aria-label="Cinco estrelas"
           >
             {[0, 1, 2, 3, 4].map((index) => (
