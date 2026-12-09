@@ -106,7 +106,7 @@ export interface CourseBenefitItem {
     | 'coffee'
     | 'utensils'
     | 'flame'
-    | 'calendar-days';
+    | 'wrench';
 }
 
 export const COURSE_BENEFITS: CourseBenefitItem[] = [
@@ -114,9 +114,9 @@ export const COURSE_BENEFITS: CourseBenefitItem[] = [
     id: 1,
     title: 'Curso completo de três máquinas pesadas:',
     subitems: [
-      'Mini Pá-Carregadeira.',
-      'Retroescavadeira.',
-      'Escavadeira Hidráulica.',
+      'Mini Pá-Carregadeira',
+      'Retroescavadeira',
+      'Escavadeira Hidráulica',
     ],
     icon: 'tractor',
   },
@@ -132,18 +132,18 @@ export const COURSE_BENEFITS: CourseBenefitItem[] = [
   },
   {
     id: 4,
-    title: 'Apostila em PDF e videoaulas disponibilizadas na matrícula.',
-    icon: 'file-text',
+    title: 'Encaminhamento de vagas de emprego.',
+    icon: 'briefcase',
   },
   {
     id: 5,
-    title: 'Orientação para currículo.',
+    title: 'Elaboração de um currículo.',
     icon: 'file-check',
   },
   {
     id: 6,
     title: 'Carta de encaminhamento para estágio.',
-    icon: 'briefcase',
+    icon: 'file-text',
   },
   {
     id: 7,
@@ -172,12 +172,7 @@ export const COURSE_BENEFITS: CourseBenefitItem[] = [
   },
   {
     id: 12,
-    title: 'Formação presencial de três dias:',
-    subitems: [
-      'Sexta-feira: conteúdo teórico.',
-      'Sábado: teoria e prática.',
-      'Domingo: continuidade das atividades práticas.',
-    ],
-    icon: 'calendar-days',
+    title: 'Suporte técnico após o curso.',
+    icon: 'wrench',
   },
 ];

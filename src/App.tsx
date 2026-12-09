@@ -39,25 +39,27 @@ export default function App() {
 
   return (
     <div className="min-h-dvh w-full industrial-surface text-[#111214] flex flex-col">
-      {/* Barra Superior Horizontal: Logo à esquerda + 5 estrelas douradas com brilho fixo ao lado */}
+      {/* Barra Superior Horizontal: Logo à esquerda, frase no centro e 5 estrelas douradas menores à direita */}
       <header className="w-full bg-[#111214] text-white sticky top-0 z-40 shadow-md">
-        <div className="max-w-5xl mx-auto px-4 sm:px-6 h-14 sm:h-16 flex items-center justify-between">
-          <div className="flex items-center gap-3 sm:gap-4 min-w-0">
-            <BrandMark compact />
+        <div className="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
+          <BrandMark compact className="h-9 sm:h-12" />
 
-            {/* Cinco estrelas douradas maiores, steady, sem piscar ou pulsar */}
-            <div
-              className="flex items-center gap-1 sm:gap-1.5 shrink-0 star-gold-glow"
-              aria-label="Cinco estrelas"
-            >
-              {[0, 1, 2, 3, 4].map((index) => (
-                <Star
-                  key={index}
-                  className="w-4 h-4 sm:w-5 sm:h-5 fill-[#FDE047] text-[#FACC15]"
-                  aria-hidden="true"
-                />
-              ))}
-            </div>
+          <p className="font-display text-[15px] sm:text-lg md:text-xl font-extrabold tracking-wide text-[#FACC15] text-center leading-none whitespace-nowrap">
+            A escola cinco estrelas!
+          </p>
+
+          {/* Cinco estrelas douradas um pouco menores no canto direito */}
+          <div
+            className="flex items-center gap-0.5 sm:gap-1 shrink-0 justify-self-end star-gold-glow"
+            aria-label="Cinco estrelas"
+          >
+            {[0, 1, 2, 3, 4].map((index) => (
+              <Star
+                key={index}
+                className="w-3 h-3 sm:w-3.5 sm:h-3.5 fill-[#FDE047] text-[#FACC15]"
+                aria-hidden="true"
+              />
+            ))}
           </div>
         </div>
         {/* Faixa de sinalização industrial preta e amarela */}
