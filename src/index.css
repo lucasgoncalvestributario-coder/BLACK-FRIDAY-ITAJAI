@@ -4,6 +4,7 @@
   :root {
     --font-display: "Barlow Condensed", sans-serif;
     --font-sans: "Plus Jakarta Sans", -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-cursive: "Dancing Script", cursive;
   }
 
   html {
@@ -21,6 +22,10 @@
 
 .font-display {
   font-family: var(--font-display);
+}
+
+.font-cursive {
+  font-family: var(--font-cursive);
 }
 
 .tabular-nums {

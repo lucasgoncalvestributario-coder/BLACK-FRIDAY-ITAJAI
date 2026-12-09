@@ -44,7 +44,7 @@ export default function App() {
         <div className="max-w-5xl mx-auto px-3 sm:px-6 h-14 sm:h-16 grid grid-cols-[auto_1fr_auto] items-center gap-2 sm:gap-4">
           <BrandMark compact className="h-9 sm:h-12" />
 
-          <p className="font-display text-[15px] sm:text-lg md:text-xl font-extrabold tracking-wide text-[#FACC15] text-center leading-none whitespace-nowrap">
+          <p className="font-cursive text-[19px] sm:text-2xl md:text-[26px] font-bold tracking-normal text-[#FDE047] text-center leading-none whitespace-nowrap">
             A escola cinco estrelas!
           </p>
 
