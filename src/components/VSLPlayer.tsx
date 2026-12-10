@@ -1,6 +1,6 @@
 import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {AlertCircle, RotateCcw} from 'lucide-react';
-import {VSL_CONFIG, getActiveVslVideoUrl} from '../config/campaign';
+import {VSL_CONFIG} from '../config/campaign';
 import {unlockOfferChimeAudio} from '../utils/offerChime';
 
 interface VSLPlayerProps {
@@ -9,69 +9,60 @@ interface VSLPlayerProps {
 }
 
 /**
- * Calcula o instante exato (em segundos) em que a oferta deve ser liberada
- * com base na duração do vídeo e em VSL_CONFIG.releaseSecondsBeforeEnd.
+ * Determina se a oferta deve ser liberada com base na posição real do vídeo
+ * (exatamente 107 segundos = 1 minuto e 47 segundos).
  */
-export function computeOfferReleaseTime(
-  duration: number,
-  releaseSecondsBeforeEnd: number
-): number | null {
-  if (!Number.isFinite(duration) || duration <= 0) {
-    return null;
+export function shouldReleaseOfferAtTime(
+  currentTime: number,
+  releaseAtSeconds: number = VSL_CONFIG.offerReleaseSeconds
+): boolean {
+  if (!Number.isFinite(currentTime) || currentTime < 0) {
+    return false;
   }
-
-  const safeOffset = Math.max(0, releaseSecondsBeforeEnd);
-  if (duration > safeOffset) {
-    return duration - safeOffset;
-  }
-
-  return Math.max(0.5, duration * 0.85);
+  return currentTime >= releaseAtSeconds;
 }
 
 /**
- * Curva visual desacelerada para a barra amarela:
- * começa perceptivelmente mais rápida no início e desacelera suavemente perto do final.
+ * Curva ease-out progressiva: avança rápido no início e desacelera suavemente
+ * conforme se aproxima do final, chegando a 100% exatamente ao término do vídeo.
  */
-export function computeEasedProgressRatio(currentTime: number, duration: number): number {
-  if (!Number.isFinite(duration) || duration <= 0) {
+export function computeEaseOutProgressRatio(currentTime: number, duration: number): number {
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(currentTime)) {
     return 0;
   }
   const linear = Math.max(0, Math.min(1, currentTime / duration));
-  return Math.min(1, Math.max(0, 1 - Math.pow(1 - linear, 2.4)));
+  return Math.min(1, Math.max(0, 1 - Math.pow(1 - linear, 2.5)));
+}
+
+function getAudioContextCtor(): typeof AudioContext | null {
+  if (typeof window === 'undefined') return null;
+  const win = window as Window & {webkitAudioContext?: typeof AudioContext};
+  return window.AudioContext ?? win.webkitAudioContext ?? null;
 }
 
 export function VSLPlayer({onOfferRelease, isOfferReleased}: VSLPlayerProps) {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const progressBarRef = useRef<HTMLDivElement | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const sourceNodeRef = useRef<MediaElementAudioSourceNode | null>(null);
+  const connectedVideoElRef = useRef<HTMLVideoElement | null>(null);
 
-  const maxVerifiedTimeRef = useRef(0);
   const hasReleasedRef = useRef(isOfferReleased);
-  const isRestoringSeekRef = useRef(false);
-  const progressRafRef = useRef<number | null>(null);
-
-  const hasStartedRef = useRef(false);
-  const hasEndedRef = useRef(false);
+  const onOfferReleaseRef = useRef(onOfferRelease);
+  const rafIdRef = useRef<number | null>(null);
 
   const [hasStarted, setHasStarted] = useState(false);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [hasError, setHasError] = useState(false);
-
-  const videoUrl = getActiveVslVideoUrl();
-  const hasConfiguredVideo = videoUrl.length > 0;
+  const [useCors, setUseCors] = useState(true);
+  const [hasFatalError, setHasFatalError] = useState(false);
+  const [reloadToken, setReloadToken] = useState(0);
 
   useEffect(() => {
     hasReleasedRef.current = isOfferReleased;
   }, [isOfferReleased]);
 
-  const getEffectiveDuration = useCallback((video: HTMLVideoElement): number => {
-    if (VSL_CONFIG.mode === 'demo') {
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        return Math.min(video.duration, VSL_CONFIG.demo.simulatedDurationSeconds);
-      }
-      return VSL_CONFIG.demo.simulatedDurationSeconds;
-    }
-    return video.duration;
-  }, []);
+  useEffect(() => {
+    onOfferReleaseRef.current = onOfferRelease;
+  }, [onOfferRelease]);
 
   const applyProgressTransform = useCallback((ratio: number) => {
     if (progressBarRef.current) {
@@ -79,318 +70,195 @@ export function VSLPlayer({onOfferRelease, isOfferReleased}: VSLPlayerProps) {
     }
   }, []);
 
-  // Garante reprodução contínua após o visitante clicar na capa preta (só para ao finalizar)
-  const ensureContinuousPlayback = useCallback(() => {
+  /**
+   * Atualiza sincronizadamente a barra ease-out e verifica a liberação aos 107s.
+   */
+  const syncWithVideoPosition = useCallback(
+    (video: HTMLVideoElement | null) => {
+      if (!video) return;
+      const current = Number(video.currentTime);
+      const rawDuration = Number(video.duration);
+      const duration =
+        Number.isFinite(rawDuration) && rawDuration > 0
+          ? rawDuration
+          : VSL_CONFIG.videoDurationSeconds;
+
+      const ratio = video.ended ? 1 : computeEaseOutProgressRatio(current, duration);
+      applyProgressTransform(ratio);
+
+      if (!hasReleasedRef.current && shouldReleaseOfferAtTime(current)) {
+        hasReleasedRef.current = true;
+        onOfferReleaseRef.current();
+      }
+    },
+    [applyProgressTransform]
+  );
+
+  /**
+   * Conecta amplificação limpa via Web Audio API com limitador anti-clipping.
+   * Só conecta o elemento <video> quando o AudioContext está "running".
+   */
+  const ensureWebAudioBoost = useCallback(async () => {
     const video = videoRef.current;
-    if (
-      !video ||
-      !hasStartedRef.current ||
-      hasEndedRef.current ||
-      video.ended ||
-      hasError ||
-      document.hidden
-    ) {
-      return;
-    }
+    if (!video || !useCors) return;
 
-    if (!video.paused) {
-      setIsPlaying(true);
-      return;
-    }
-
-    video.playbackRate = 1;
-    video.play().catch(() => {});
-  }, [hasError]);
-
-  // Configura webkit-playsinline para máxima compatibilidade em iOS/Android
-  useEffect(() => {
-    const video = videoRef.current;
-    if (video) {
-      video.setAttribute('webkit-playsinline', 'true');
-    }
-  }, [hasConfiguredVideo, hasError]);
-
-  // Watchdog contínuo após o clique inicial: impede que o vídeo fique parado antes de finalizar
-  useEffect(() => {
-    if (!hasStarted || hasError) return;
-
-    const watchdog = window.setInterval(() => {
-      const video = videoRef.current;
-      if (
-        !video ||
-        !hasStartedRef.current ||
-        hasEndedRef.current ||
-        video.ended ||
-        document.hidden
-      ) {
-        return;
-      }
-      if (video.paused) {
-        ensureContinuousPlayback();
-      }
-    }, 450);
-
-    return () => window.clearInterval(watchdog);
-  }, [ensureContinuousPlayback, hasError, hasStarted]);
-
-  // Mantém reprodução contínua caso o visitante troque de aba e retorne após iniciar
-  useEffect(() => {
-    const handleVisibility = () => {
-      if (!document.hidden && hasStartedRef.current) {
-        ensureContinuousPlayback();
-      }
-    };
-    document.addEventListener('visibilitychange', handleVisibility);
-    return () => document.removeEventListener('visibilitychange', handleVisibility);
-  }, [ensureContinuousPlayback]);
-
-  // Atualização contínua da barra fina amarela a 60fps via transform: scaleX
-  useEffect(() => {
-    if (!isPlaying) {
-      if (progressRafRef.current !== null) {
-        cancelAnimationFrame(progressRafRef.current);
-        progressRafRef.current = null;
-      }
-      return;
-    }
-
-    const updateProgressLoop = () => {
-      const video = videoRef.current;
-      if (video && !video.paused && !video.seeking) {
-        const duration = getEffectiveDuration(video);
-        const current = video.currentTime;
-        if (Number.isFinite(duration) && duration > 0) {
-          if (
-            current <= maxVerifiedTimeRef.current + 1.5 &&
-            current > maxVerifiedTimeRef.current
-          ) {
-            maxVerifiedTimeRef.current = current;
-          }
-          applyProgressTransform(
-            computeEasedProgressRatio(maxVerifiedTimeRef.current, duration)
-          );
+    if (connectedVideoElRef.current === video && sourceNodeRef.current) {
+      if (audioCtxRef.current?.state === 'suspended') {
+        try {
+          await audioCtxRef.current.resume();
+        } catch {
+          // Mantém reprodução nativa sem erro
         }
       }
-      progressRafRef.current = requestAnimationFrame(updateProgressLoop);
-    };
+      return;
+    }
 
-    progressRafRef.current = requestAnimationFrame(updateProgressLoop);
-    return () => {
-      if (progressRafRef.current !== null) {
-        cancelAnimationFrame(progressRafRef.current);
-        progressRafRef.current = null;
+    const Ctor = getAudioContextCtor();
+    if (!Ctor) return;
+
+    try {
+      if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
+        audioCtxRef.current = new Ctor();
       }
-    };
-  }, [applyProgressTransform, getEffectiveDuration, isPlaying]);
+      const ctx = audioCtxRef.current;
 
-  // Início síncrono com áudio 100% ativo ao clicar na capa preta "CLIQUE AQUI"
-  const handleStartFromCover = useCallback(() => {
+      if (ctx.state === 'suspended') {
+        await ctx.resume();
+      }
+
+      if (ctx.state !== 'running') {
+        return;
+      }
+
+      const source = ctx.createMediaElementSource(video);
+      const gainNode = ctx.createGain();
+      gainNode.gain.setValueAtTime(VSL_CONFIG.audioGainMultiplier, ctx.currentTime);
+
+      // Limitador transparente para preservar a voz sem distorção ou clipping
+      const limiter = ctx.createDynamicsCompressor();
+      limiter.threshold.setValueAtTime(-3, ctx.currentTime);
+      limiter.knee.setValueAtTime(6, ctx.currentTime);
+      limiter.ratio.setValueAtTime(12, ctx.currentTime);
+      limiter.attack.setValueAtTime(0.002, ctx.currentTime);
+      limiter.release.setValueAtTime(0.12, ctx.currentTime);
+
+      source.connect(gainNode);
+      gainNode.connect(limiter);
+      limiter.connect(ctx.destination);
+
+      sourceNodeRef.current = source;
+      connectedVideoElRef.current = video;
+    } catch {
+      // Fallback seguro: áudio nativo em 100%
+    }
+  }, [useCors]);
+
+  /**
+   * Clique inicial no quadro preto "CLIQUE AQUI":
+   * remove o quadro preto imediatamente, inicia do segundo 0 com volume 100% e áudio ativo.
+   */
+  const handleStartFromBlackScreen = useCallback(async () => {
+    const video = videoRef.current;
+    setHasStarted(true);
     unlockOfferChimeAudio();
 
-    const video = videoRef.current;
-    hasStartedRef.current = true;
-    hasEndedRef.current = false;
-    setHasStarted(true);
-
     if (!video) return;
 
-    video.playbackRate = 1;
-    video.playsInline = true;
-    video.setAttribute('playsinline', '');
-    video.setAttribute('webkit-playsinline', 'true');
-    video.defaultMuted = false;
+    try {
+      if (video.currentTime > 0.05) {
+        video.currentTime = 0;
+      }
+    } catch {
+      // Ignora caso seek inicial ainda não esteja pronto
+    }
+
     video.muted = false;
-    video.removeAttribute('muted');
+    video.defaultMuted = false;
     video.volume = 1;
+    applyProgressTransform(0);
 
-    const playPromise = video.play();
-    if (playPromise) {
-      playPromise
-        .then(() => {
-          setIsPlaying(true);
-        })
-        .catch(() => {
-          // Fallback silencioso apenas se WebView bloquear áudio na primeira execução
-          video.defaultMuted = true;
-          video.muted = true;
-          video.setAttribute('muted', '');
-          video
-            .play()
-            .then(() => setIsPlaying(true))
-            .catch(() => {});
-        });
+    // Inicia ativação do Web Audio API dentro do próprio gesto síncrono (essencial no iOS/Safari)
+    void ensureWebAudioBoost();
+
+    try {
+      await video.play();
+    } catch {
+      // Fallback caso algum navegador restrito bloqueie som na primeira tentativa
+      try {
+        video.muted = true;
+        await video.play();
+      } catch {
+        // Ignora
+      }
     }
+  }, [applyProgressTransform, ensureWebAudioBoost]);
+
+  // Loop contínuo em 60fps apenas enquanto o vídeo está reproduzindo,
+  // garantindo animação ease-out fluida sem saltos e parada exata se pausar.
+  useEffect(() => {
+    if (!hasStarted || hasFatalError) return;
+
+    let active = true;
+
+    const tick = () => {
+      if (!active) return;
+      const video = videoRef.current;
+      if (video && !video.paused && !video.ended) {
+        syncWithVideoPosition(video);
+      }
+      rafIdRef.current = window.requestAnimationFrame(tick);
+    };
+
+    rafIdRef.current = window.requestAnimationFrame(tick);
+
+    return () => {
+      active = false;
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [hasFatalError, hasStarted, syncWithVideoPosition]);
+
+  // Encerra AudioContext ao desmontar componente
+  useEffect(() => {
+    return () => {
+      sourceNodeRef.current = null;
+      connectedVideoElRef.current = null;
+      if (audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        void audioCtxRef.current.close().catch(() => {});
+      }
+      audioCtxRef.current = null;
+    };
   }, []);
 
-  const handlePlayerSurfaceClick = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || !hasStartedRef.current) return;
-
-    if (video.muted) {
-      video.defaultMuted = false;
-      video.muted = false;
-      video.removeAttribute('muted');
-      video.volume = 1;
-    }
-
-    ensureContinuousPlayback();
-  }, [ensureContinuousPlayback]);
-
-  const handleTimeUpdate = useCallback(() => {
-    const video = videoRef.current;
-    if (!video || !hasStartedRef.current) return;
-
-    const duration = getEffectiveDuration(video);
-    if (!Number.isFinite(duration) || duration <= 0) {
+  const handleVideoError = useCallback(() => {
+    if (useCors) {
+      setUseCors(false);
       return;
     }
-
-    const current = video.currentTime;
-
-    if (current > maxVerifiedTimeRef.current + 1.5) {
-      isRestoringSeekRef.current = true;
-      video.currentTime = maxVerifiedTimeRef.current;
-      return;
-    }
-
-    if (!video.paused && !video.seeking && current > maxVerifiedTimeRef.current) {
-      maxVerifiedTimeRef.current = current;
-      applyProgressTransform(computeEasedProgressRatio(current, duration));
-    }
-
-    if (hasReleasedRef.current) {
-      return;
-    }
-
-    const releaseAt = computeOfferReleaseTime(
-      duration,
-      VSL_CONFIG.releaseSecondsBeforeEnd
-    );
-
-    if (
-      releaseAt !== null &&
-      !video.paused &&
-      !video.seeking &&
-      maxVerifiedTimeRef.current >= releaseAt
-    ) {
-      hasReleasedRef.current = true;
-      onOfferRelease();
-    }
-  }, [applyProgressTransform, getEffectiveDuration, onOfferRelease]);
-
-  const handleSeeking = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    if (isRestoringSeekRef.current) {
-      isRestoringSeekRef.current = false;
-      return;
-    }
-
-    if (video.currentTime > maxVerifiedTimeRef.current + 0.5) {
-      isRestoringSeekRef.current = true;
-      video.currentTime = maxVerifiedTimeRef.current;
-    }
-  }, []);
-
-  const handleRateChange = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (video.playbackRate !== 1) {
-      video.playbackRate = 1;
-    }
-  }, []);
-
-  // Impede pausa manual externa mantendo o fluxo contínuo enquanto não terminou
-  const handlePauseSafety = useCallback(() => {
-    const video = videoRef.current;
-    if (
-      !video ||
-      !hasStartedRef.current ||
-      video.ended ||
-      hasEndedRef.current ||
-      hasError ||
-      document.hidden
-    ) {
-      setIsPlaying(false);
-      return;
-    }
-    ensureContinuousPlayback();
-  }, [ensureContinuousPlayback, hasError]);
-
-  const handleEnded = useCallback(() => {
-    hasEndedRef.current = true;
-    setIsPlaying(false);
-    applyProgressTransform(1);
-    const video = videoRef.current;
-    if (!video || hasReleasedRef.current) return;
-
-    const duration = getEffectiveDuration(video);
-    if (
-      Number.isFinite(duration) &&
-      duration > 0 &&
-      maxVerifiedTimeRef.current >= Math.max(0.5, duration - 1.5)
-    ) {
-      hasReleasedRef.current = true;
-      onOfferRelease();
-    }
-  }, [applyProgressTransform, getEffectiveDuration, onOfferRelease]);
-
-  const handleKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-    if (
-      e.key === 'ArrowRight' ||
-      e.key === 'ArrowLeft' ||
-      e.key === 'l' ||
-      e.key === 'L' ||
-      e.key === 'j' ||
-      e.key === 'J' ||
-      e.key === ' ' ||
-      e.key === 'k' ||
-      e.key === 'K' ||
-      /^[0-9]$/.test(e.key)
-    ) {
-      e.preventDefault();
-    }
-  }, []);
+    setHasFatalError(true);
+  }, [useCors]);
 
   const handleRetry = useCallback(() => {
-    maxVerifiedTimeRef.current = 0;
-    hasStartedRef.current = false;
-    hasEndedRef.current = false;
-    setHasStarted(false);
     applyProgressTransform(0);
-    setHasError(false);
+    setHasStarted(false);
+    setUseCors(true);
+    setHasFatalError(false);
+    setReloadToken((prev) => prev + 1);
   }, [applyProgressTransform]);
 
   return (
     <div
-      onKeyDown={handleKeyDown}
-      tabIndex={0}
-      aria-label="Reprodutor do vídeo de apresentação da OPERA FORMAÇÃO"
-      className="relative w-full rounded-2xl overflow-hidden border-2 border-[#111214] bg-black shadow-2xl shadow-zinc-900/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#FACC15]"
+      aria-label="Reprodutor do vídeo de apresentação da Ópera Formação"
+      className="relative w-full rounded-2xl overflow-hidden border-2 border-[#111214] bg-black shadow-2xl shadow-zinc-900/35"
     >
       {/* Detalhe industrial fino no topo do player */}
       <div className="h-1.5 w-full hazard-stripe" aria-hidden="true" />
 
       <div className="relative w-full aspect-video bg-black">
-        {/* Caso modo produção esteja ativo sem URL configurada */}
-        {!hasConfiguredVideo && (
-          <div className="relative z-20 w-full h-full flex flex-col items-center justify-center text-center p-5 sm:p-8 bg-black gap-2.5">
-            <AlertCircle className="w-9 h-9 text-[#FACC15]" aria-hidden="true" />
-            <p className="font-display text-xl sm:text-2xl font-extrabold text-white">
-              VÍDEO OFICIAL NÃO CONFIGURADO
-            </p>
-            <p className="text-xs sm:text-sm text-zinc-300 max-w-md leading-relaxed">
-              Insira a URL da Cloudflare Stream em{' '}
-              <code className="text-[#FACC15]">VSL_CONFIG.production.videoUrl</code> no arquivo{' '}
-              <code className="text-zinc-200">src/config/campaign.ts</code>.
-            </p>
-          </div>
-        )}
-
-        {/* Erro de carregamento seguro sem liberar oferta */}
-        {hasConfiguredVideo && hasError && (
-          <div className="relative z-20 w-full h-full flex flex-col items-center justify-center text-center p-5 sm:p-8 bg-black gap-3">
+        {hasFatalError && (
+          <div className="relative z-30 w-full h-full flex flex-col items-center justify-center text-center p-5 sm:p-8 bg-black gap-3">
             <AlertCircle className="w-9 h-9 text-[#FACC15]" aria-hidden="true" />
             <p className="font-display text-xl sm:text-2xl font-extrabold text-white">
               NÃO FOI POSSÍVEL CARREGAR O VÍDEO
@@ -406,53 +274,49 @@ export function VSLPlayer({onOfferRelease, isOfferReleased}: VSLPlayerProps) {
           </div>
         )}
 
-        {/* Reprodutor limpo sem controles nem ícone de volume */}
-        {hasConfiguredVideo && !hasError && (
-          <div
-            onClick={handlePlayerSurfaceClick}
-            className="relative w-full h-full bg-black select-none"
-          >
+        {!hasFatalError && (
+          <>
             <video
+              key={`${reloadToken}-${useCors ? 'cors' : 'direct'}`}
               ref={videoRef}
-              src={videoUrl}
+              src={VSL_CONFIG.videoSrc}
+              crossOrigin={useCors ? 'anonymous' : undefined}
               playsInline
               preload="auto"
+              loop={false}
+              controls={false}
               disablePictureInPicture
-              controlsList="nodownload noplaybackrate"
+              disableRemotePlayback
+              controlsList="nodownload nofullscreen noremoteplayback"
               onContextMenu={(e) => e.preventDefault()}
-              onPlaying={() => setIsPlaying(true)}
-              onPause={handlePauseSafety}
-              onTimeUpdate={handleTimeUpdate}
-              onSeeking={handleSeeking}
-              onRateChange={handleRateChange}
-              onEnded={handleEnded}
-              onError={() => {
-                setIsPlaying(false);
-                setHasError(true);
+              onTimeUpdate={(e) => {
+                if (hasStarted) syncWithVideoPosition(e.currentTarget);
               }}
-              className="w-full h-full object-cover bg-black"
+              onSeeked={(e) => {
+                if (hasStarted) syncWithVideoPosition(e.currentTarget);
+              }}
+              onEnded={(e) => {
+                if (hasStarted) syncWithVideoPosition(e.currentTarget);
+              }}
+              onError={handleVideoError}
+              className="w-full h-full block object-contain bg-black select-none"
             />
 
-            {/* Capa totalmente preta apenas com "CLIQUE AQUI" para iniciar com áudio ativo */}
+            {/* Quadro totalmente preto com apenas a frase centralizada "CLIQUE AQUI" antes de iniciar */}
             {!hasStarted && (
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleStartFromCover();
-                }}
-                aria-label="Clique aqui para iniciar o vídeo com áudio"
-                className="absolute inset-0 z-30 w-full h-full bg-black flex flex-col items-center justify-center text-center p-5 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FACC15]"
+                onClick={() => void handleStartFromBlackScreen()}
+                aria-label="Clique aqui para iniciar o vídeo"
+                className="absolute inset-0 z-20 w-full h-full bg-black flex items-center justify-center cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FACC15]"
               >
-                <div className="px-7 py-4 sm:px-9 sm:py-5 rounded-xl border-2 border-[#FACC15] bg-zinc-950 shadow-[0_0_32px_rgba(250,204,21,0.24)] transition-transform duration-300 group-hover:scale-[1.03] group-active:scale-[0.97]">
-                  <span className="font-display text-3xl sm:text-5xl font-extrabold tracking-wider text-[#FACC15] leading-none block">
-                    CLIQUE AQUI
-                  </span>
-                </div>
+                <span className="font-display text-3xl sm:text-5xl font-extrabold tracking-widest text-white uppercase select-none">
+                  CLIQUE AQUI
+                </span>
               </button>
             )}
 
-            {/* Barra de progresso fina e amarela contínua via scaleX */}
+            {/* Barrinha fina e amarela com preenchimento contínuo em curva ease-out */}
             {hasStarted && (
               <div
                 aria-hidden="true"
@@ -465,7 +329,7 @@ export function VSLPlayer({onOfferRelease, isOfferReleased}: VSLPlayerProps) {
                 />
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
     </div>

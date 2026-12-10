@@ -1,25 +1,17 @@
 // ============================================================================
-// CONFIGURAÇÃO CENTRAL DA VSL (TROCA ÚNICA ENTRE DEMONSTRAÇÃO E PRODUÇÃO)
+// CONFIGURAÇÃO CENTRAL DA VSL (MP4 CLOUDINARY DIRETO)
 // ============================================================================
 export const VSL_CONFIG = {
-  // Altere entre 'demo' (vídeo temporário de 45s) e 'production' (vídeo oficial Cloudflare Stream)
-  mode: 'demo' as 'demo' | 'production',
+  videoSrc: 'https://res.cloudinary.com/zwwegd3p/video/upload/v1796945383/IMG_2384.mp4',
 
-  // Configuração do Modo Demonstração (temporário para visualização)
-  demo: {
-    videoUrl: '/videos/demo-vsl.mp4',
-    simulatedDurationSeconds: 45,
-  },
+  // Duração total do vídeo: 1 minuto e 58 segundos (118s)
+  videoDurationSeconds: 118,
 
-  // Configuração do Modo Produção (Cloudflare Stream / Vídeo Oficial)
-  production: {
-    // Cole aqui a URL direta do vídeo oficial na Cloudflare Stream (MP4/HLS)
-    // Quando mode === 'production', o vídeo temporário de demonstração nunca é usado.
-    videoUrl: '',
-  },
+  // Liberação automática exata em 1 minuto e 47 segundos (107s)
+  offerReleaseSeconds: 107,
 
-  // Liberação definitiva: 20 segundos antes do término real do vídeo
-  releaseSecondsBeforeEnd: 20,
+  // Ganho limpo via Web Audio API com limitador anti-clipping
+  audioGainMultiplier: 1.45,
 
   // Animação suave de entrada ao revelar a oferta
   enableOfferAnimation: true,
@@ -27,12 +19,6 @@ export const VSL_CONFIG = {
   // Rolagem discreta e suave (sem interromper o vídeo)
   scrollToOfferOnRelease: true,
 } as const;
-
-export function getActiveVslVideoUrl(): string {
-  return VSL_CONFIG.mode === 'demo'
-    ? VSL_CONFIG.demo.videoUrl.trim()
-    : VSL_CONFIG.production.videoUrl.trim();
-}
 
 // ============================================================================
 // CONFIGURAÇÕES COMERCIAIS DA CAMPANHA
@@ -73,11 +59,6 @@ export const CAMPAIGN_CONFIG = {
   instagram: {
     handle: '@escola.opera.formacao',
     url: 'https://www.instagram.com/escola.opera.formacao/',
-  },
-
-  posterImage: {
-    desktop: '/webp/instructor_training_cover_1796852141481.webp',
-    mobile: '/webp/instructor_training_cover_1796852141481-mobile.webp',
   },
 } as const;
 
